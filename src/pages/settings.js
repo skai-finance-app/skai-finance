@@ -12,6 +12,7 @@ import { APP_VERSION } from '../version.js';
 import { renderCategories } from './categories.js';
 import { renderCloud, cloudSubtitle } from './cloud-settings.js';
 import { cloudStatus } from '../core/cloud.js';
+import { renderBank, bankSubtitle } from './bank-settings.js';
 
 export const title = 'Настройки';
 
@@ -35,6 +36,11 @@ const SECTIONS = {
     title: 'Облако и синхронизация', icon: 'cloud', group: 'Данные',
     sub: cloudSubtitle,
     render: renderCloud,
+  },
+  bank: {
+    title: 'Банковские уведомления', icon: 'bank', group: 'Данные',
+    sub: bankSubtitle,
+    render: renderBank,
   },
   data: {
     title: 'Данные и резервные копии', icon: 'shield', group: 'Данные',

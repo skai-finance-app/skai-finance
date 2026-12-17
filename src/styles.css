@@ -581,3 +581,14 @@ summary.section-title { cursor: pointer; }
 .choice:disabled { opacity: .6; cursor: progress; }
 .choice b { display: flex; gap: 8px; align-items: center; font-size: 15px; }
 .choice small { color: var(--muted); font-size: 13px; line-height: 1.45; }
+
+/* ---------- Банковские уведомления (наблюдение) ---------- */
+.bank-list { display: flex; flex-direction: column; }
+.bank-row { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.bank-row:last-child { border-bottom: 0; }
+.bank-row > div:first-child { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.bank-row > div:first-child b { overflow-wrap: anywhere; }
+.bank-row small { font-size: 12.5px; }
+.bank-row-right { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; flex-shrink: 0; }
+.code-box { width: 100%; font: 12.5px/1.4 ui-monospace, Consolas, monospace; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); resize: none; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .bank-row { flex-direction: column; } .bank-row-right { align-items: flex-start; text-align: left; } }

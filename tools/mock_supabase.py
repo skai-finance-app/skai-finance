@@ -31,7 +31,85 @@ S = {}
 
 def reset():
     S.clear()
-    S.update(users={}, tokens={}, refresh={}, records={}, rev=0, fail=0, confirm=False, ttl=3600)
+    S.update(users={}, tokens={}, refresh={}, records={}, rev=0, fail=0, confirm=False, ttl=3600,
+             devices={}, events=[])
+
+
+# ---------- Банковские события (копия логики migrations/0002_bank_observation.sql) ----------
+import hashlib
+import re
+import uuid
+
+BANKS = {"uzum", "payme", "kapitalbank"}
+KINDS = {"purchase", "transfer_out", "transfer_in", "income", "refund", "cashback", "fee", "declined", "unparsed"}
+SECRET_WORD = re.compile(r"(^|[^a-zA-Zа-яА-ЯёЁ])([кК][оО][дД]|[kK][oO][dD][iI]?|[pP][aA][rR][oO][lL]|[пП][аА][рР][оО][лЛ][ьЬ]"
+                         r"|[oO][tT][pP]|[cC][oO][dD][eE]|[pP][iI][nN]|[cC][vV][vV])([^a-zA-Zа-яА-ЯёЁ]|$)")
+
+
+def direction(kind):
+    if kind in ("purchase", "transfer_out", "fee"):
+        return "out"
+    if kind in ("transfer_in", "income", "refund", "cashback"):
+        return "in"
+    return None
+
+
+def device_by_token(token):
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+        return None
+    h = hashlib.sha256(token.encode()).hexdigest()
+    return next((d for d in S["devices"].values() if d["token_hash"] == h and not d["revoked_at"]), None)
+
+
+def ingest_one(dev, e):
+    eid = e.get("event_id")
+    rej = lambda reason: {"event_id": eid, "status": "rejected", "reason": reason}
+    if not isinstance(eid, str) or not re.fullmatch(r"[A-Za-z0-9-]{8,64}", eid):
+        return rej("event_id")
+    try:
+        occ = iso_parse(e.get("occurred_at"))
+    except Exception:
+        return rej("format")
+    now = datetime.now(timezone.utc)
+    if occ < now - timedelta(days=30) or occ > now + timedelta(minutes=5):
+        return rej("occurred_at")
+    amount = e.get("amount")
+    if amount is not None and (isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount != int(amount)):
+        return rej("amount")
+    amount = int(amount) if amount is not None else None
+    kind, bank, ch, cur = e.get("op_kind"), e.get("bank"), e.get("channel"), e.get("currency")
+    card = e.get("card_last4") or None
+    cp = (e.get("counterparty") or "")[:200]
+    cp = re.sub(r"[\x00-\x1f\x7f]", " ", cp).strip() or None
+    if cp:
+        cp = re.sub(r"([0-9][ -]?){5,}", "•••", cp)
+        if SECRET_WORD.search(cp):
+            cp = None
+        cp = cp[:80] if cp else None
+    if any(x["device_id"] == dev["id"] and x["event_id"] == eid for x in S["events"]):
+        return {"event_id": eid, "status": "duplicate_delivery"}
+    ok = (ch in ("push", "sms") and bank in BANKS and kind in KINDS
+          and (amount is None or 0 < amount < 10 ** 15) and (cur is None or cur in ("UZS", "USD", "RUB"))
+          and (card is None or re.fullmatch(r"[0-9]{4}", str(card)))
+          and (kind == "unparsed" or (amount is not None and cur is not None)))
+    if not ok:
+        return rej("fields")
+    group = None
+    if kind != "unparsed" and direction(kind):
+        cands = [b for b in S["events"] if b["user_id"] == dev["user_id"] and b["is_primary"]
+                 and b["amount"] == amount and b["currency"] == cur and direction(b["op_kind"]) == direction(kind)
+                 and abs((iso_parse(b["occurred_at"]) - occ).total_seconds()) <= 600
+                 and (b["card_last4"] is None or card is None or b["card_last4"] == card)
+                 and not any(m["group_id"] == b["id"] and m["bank"] == bank and m["channel"] == ch for m in S["events"])]
+        cands.sort(key=lambda b: abs((iso_parse(b["occurred_at"]) - occ).total_seconds()))
+        group = cands[0]["id"] if cands else None
+    nid = str(uuid.uuid4())
+    S["events"].append({"id": nid, "user_id": dev["user_id"], "device_id": dev["id"], "event_id": eid, "channel": ch,
+                        "bank": bank, "op_kind": kind, "amount": amount, "currency": cur, "card_last4": card,
+                        "counterparty": cp, "parser_version": str(e.get("parser_version") or "")[:20],
+                        "occurred_at": occ.isoformat(), "received_at": now.isoformat(), "status": "observed",
+                        "group_id": group or nid, "is_primary": group is None, "tx_id": None})
+    return {"event_id": eid, "status": "merged" if group else "accepted"}
 
 
 reset()
@@ -61,7 +139,7 @@ class H(BaseHTTPRequestHandler):
 
     def cors(self):
         self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin") or "*")
-        self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET,POST,PATCH,OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "apikey,authorization,content-type,prefer,x-client-info")
         self.send_header("Access-Control-Expose-Headers", "content-range")
 
@@ -130,6 +208,22 @@ class H(BaseHTTPRequestHandler):
                 uid = next((x["id"] for x in S["users"].values() if x["email"] == q.get("email", [""])[0]), None)
                 rows = [dict(r, store=k[1], id=k[2]) for k, r in S["records"].items() if k[0] == uid]
                 return self.reply(200, rows)
+            if u.path == "/mock/bank_dump":
+                return self.reply(200, {"devices": list(S["devices"].values()), "events": S["events"]})
+            if u.path in ("/rest/v1/devices", "/rest/v1/bank_events"):
+                uid = self.user()
+                if not uid:
+                    return self.reply(401, {"message": "permission denied"})
+                if u.path == "/rest/v1/devices":
+                    rows = [d for d in S["devices"].values() if d["user_id"] == uid]
+                    if q.get("revoked_at", [""])[0] == "is.null":
+                        rows = [d for d in rows if not d["revoked_at"]]
+                    rows.sort(key=lambda d: d["created_at"])
+                else:
+                    rows = sorted([x for x in S["events"] if x["user_id"] == uid], key=lambda x: x["occurred_at"], reverse=True)
+                    rows = rows[:int(q.get("limit", ["1000"])[0])]
+                cols = q.get("select", ["*"])[0].split(",")
+                return self.reply(200, [{c: r.get(c) for c in cols} for r in rows] if cols != ["*"] else rows)
             if u.path == "/rest/v1/sync_records":
                 uid = self.user()
                 if not uid:
@@ -191,6 +285,41 @@ class H(BaseHTTPRequestHandler):
                 auth = self.headers.get("Authorization", "")
                 S["tokens"].pop(auth[7:], None)
                 return self.reply(204)
+            if u.path == "/rest/v1/rpc/create_device":
+                uid = self.user()
+                if not uid:
+                    return self.reply(401, {"message": "not authenticated"})
+                name = str(b.get("p_name") or "").strip()[:60]
+                if not name:
+                    return self.reply(400, {"message": "Укажите название телефона"})
+                if sum(1 for d in S["devices"].values() if d["user_id"] == uid and not d["revoked_at"]) >= 5:
+                    return self.reply(400, {"message": "Подключено уже 5 телефонов — отключите ненужный"})
+                tok = secrets.token_hex(32)
+                did = str(uuid.uuid4())
+                S["devices"][did] = {"id": did, "user_id": uid, "name": name, "token_hash": hashlib.sha256(tok.encode()).hexdigest(),
+                                     "created_at": datetime.now(timezone.utc).isoformat(), "last_seen_at": None, "revoked_at": None,
+                                     "app_version": None, "notif_access": None, "queue_size": None}
+                return self.reply(200, tok)
+            if u.path in ("/rest/v1/rpc/bank_ingest", "/rest/v1/rpc/bank_device_ping"):
+                dev = device_by_token(b.get("p_token"))
+                if not dev:
+                    return self.reply(403, {"code": "28000", "message": "unauthorized"})
+                if u.path.endswith("bank_device_ping"):
+                    st = b.get("p_status") or {}
+                    dev["last_seen_at"] = datetime.now(timezone.utc).isoformat()
+                    if "app_version" in st: dev["app_version"] = str(st["app_version"])[:20]
+                    if isinstance(st.get("notif_access"), bool): dev["notif_access"] = st["notif_access"]
+                    if isinstance(st.get("queue_size"), (int, float)): dev["queue_size"] = max(0, min(100000, int(st["queue_size"])))
+                    return self.reply(200, {"ok": True, "device": dev["name"]})
+                evs = b.get("p_events")
+                if not isinstance(evs, list) or len(evs) > 50:
+                    return self.reply(200, {"error": "bad_batch"})
+                hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
+                if sum(1 for x in S["events"] if x["device_id"] == dev["id"] and iso_parse(x["received_at"]) > hour_ago) + len(evs) > 300:
+                    return self.reply(200, {"error": "rate_limited"})
+                res = [ingest_one(dev, e) if isinstance(e, dict) else {"status": "rejected", "reason": "format"} for e in evs]
+                dev["last_seen_at"] = datetime.now(timezone.utc).isoformat()
+                return self.reply(200, {"results": res})
             if u.path == "/rest/v1/rpc/push_records":
                 uid = self.user()
                 if not uid:
@@ -224,6 +353,28 @@ class H(BaseHTTPRequestHandler):
                     n += 1
                 return self.reply(200, n)
             self.reply(404, {"message": "not found"})
+
+
+def do_PATCH(self):
+    with lock:
+        if not self.guard():
+            return
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        b = self.body()
+        uid = self.user()
+        if u.path != "/rest/v1/devices" or not uid:
+            return self.reply(401, {"message": "permission denied"})
+        if set(b) - {"name", "revoked_at"}:
+            return self.reply(403, {"code": "42501", "message": "permission denied for table devices"})
+        did = q.get("id", [""])[0].removeprefix("eq.")
+        d = S["devices"].get(did)
+        if d and d["user_id"] == uid:   # RLS: чужие строки просто не находятся
+            d.update(b)
+        return self.reply(204)
+
+
+H.do_PATCH = do_PATCH
 
 
 if __name__ == "__main__":

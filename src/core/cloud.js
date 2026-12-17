@@ -227,6 +227,9 @@ async function api(path, { method = 'GET', body, headers = {}, raw = false } = {
   throw new Error('Нет доступа к облаку — войдите заново');
 }
 
+/** Запрос к облаку от имени вошедшего пользователя (для модулей вне синхронизации, напр. bank.js) */
+export const cloudApi = (path, opts) => api(path, opts);
+
 /** Сколько живых записей в облаке у этого пользователя */
 export async function remoteCount() {
   const r = await api('/rest/v1/sync_records?select=id&deleted=eq.false&limit=1', { headers: { Prefer: 'count=exact' }, raw: true });

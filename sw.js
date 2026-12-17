@@ -3,7 +3,7 @@
 // интернета), кэш — запасной вариант для офлайна. Чужие домены (курсы, Supabase)
 // не кэшируются.
 
-const CACHE_VERSION = 'skai-v0.8.1';
+const CACHE_VERSION = 'skai-v0.9.0';
 const SHELL = [
   './',
   'index.html',
@@ -45,6 +45,8 @@ const SHELL = [
   'src/pages/montazh.js',
   'src/core/cloud.js',
   'src/pages/cloud-settings.js',
+  'src/core/bank.js',
+  'src/pages/bank-settings.js',
 ];
 
 self.addEventListener('install', (e) => {
