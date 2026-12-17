@@ -17,7 +17,8 @@
 --  * Анонимный доступ закрыт полностью.
 -- =====================================================================
 
-create extension if not exists pgcrypto;
+-- В Supabase pgcrypto уже установлен в схеме extensions; функции ниже ищут его там.
+create extension if not exists pgcrypto with schema extensions;
 
 -- ---------- Записи SKAI ----------
 create sequence if not exists public.sync_rev_seq;
@@ -122,14 +123,14 @@ create policy devices_update on public.devices for update to authenticated
 -- Создаёт устройство и возвращает токен (единственный раз в открытом виде)
 create or replace function public.create_device(p_name text)
 returns text
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = public, extensions as $$
 declare
   uid uuid := auth.uid();
-  tok text := encode(gen_random_bytes(32), 'hex');
+  tok text := encode(extensions.gen_random_bytes(32), 'hex');
 begin
   if uid is null then raise exception 'not authenticated'; end if;
   insert into public.devices (user_id, name, token_hash)
-  values (uid, left(trim(p_name), 60), encode(digest(tok, 'sha256'), 'hex'));
+  values (uid, left(trim(p_name), 60), encode(extensions.digest(tok, 'sha256'), 'hex'));
   return tok;
 end $$;
 
@@ -164,7 +165,11 @@ create policy bank_events_update on public.bank_events for update to authenticat
 create policy bank_events_delete on public.bank_events for delete to authenticated using (user_id = (select auth.uid()));
 
 -- ---------- Права ----------
-revoke all on public.sync_records, public.devices, public.bank_events from anon;
+-- Supabase по умолчанию выдаёт anon и authenticated все права на новые таблицы.
+-- Забираем всё и выдаём только нужное (RLS при этом действует поверх прав).
+revoke all on public.sync_records, public.devices, public.bank_events from anon, authenticated;
+revoke all on sequence public.sync_rev_seq from anon, authenticated;
+revoke all on function public.sync_touch() from public, anon, authenticated;
 revoke all on function public.push_records(jsonb, text) from public, anon;
 revoke all on function public.create_device(text) from public, anon;
 grant select, insert, update on public.sync_records to authenticated;
