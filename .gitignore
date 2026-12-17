@@ -1,0 +1,34 @@
+﻿# Публикуется ТОЛЬКО перечисленное ниже (белый список).
+# Всё остальное — резервные копии, выгрузки, личные заметки, локальные настройки — не попадёт в репозиторий.
+/*
+!/.gitignore
+!/.nojekyll
+!/index.html
+!/manifest.webmanifest
+!/sw.js
+!/README.md
+!/assets/
+!/src/
+!/supabase/
+!/docs/
+!/tools/
+/docs/*
+!/docs/CLOUD.md
+/supabase/reference/
+/tools/*
+!/tools/devserver.py
+!/tools/make_icons.py
+!/tools/mock_supabase.py
+
+# На всякий случай: данные и секреты не коммитить никогда
+*.json
+*.csv
+*.xlsx
+*.xls
+*.env
+.env*
+*.pem
+*.key
+*backup*
+*export*
+__pycache__/
